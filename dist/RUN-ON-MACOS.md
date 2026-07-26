@@ -39,7 +39,9 @@ Also try: `./kotlin-poc.com exit42; echo $?` → should print `42`.
 
 ## Other systems
 
-- **Windows**: copy `kotlin-poc.exe` (same bytes) to a Windows machine and run it. Untested — see README limitations.
+- **Windows**: copy `kotlin-poc.exe` (same bytes) to a Windows machine and run it.
+  Verified on real hardware. Note: exit codes surface in cosmo's wait-status
+  convention (`status << 8`), so `exit42` reads as 10752 in `%ERRORLEVEL%`.
 - **Linux**: `./kotlin-poc.com` on x86_64 or arm64; `kotlin-poc-linux-x86_64.elf` is a plain-ELF variant.
 
 Verify integrity with `shasum -a 256 -c SHA256SUMS`.
