@@ -95,3 +95,14 @@ Binary: 803KB APE containing Kotlin program + K/N runtime + cosmo libc + shims.
 - VERIFIED: fat APE golden-identical natively on the aarch64 host (LINUX/ARM64 banner),
   in the amd64 container (LINUX/X64), exit codes correct. dist/ now ships the fat binary;
   it will run NATIVELY on the user's Apple Silicon Mac (ape-m1 loader), no Rosetta.
+
+### 2026-07-26 — macOS field test #1: SIGBUS/SIGSEGV before output
+User ran the fat APE on Apple Silicon: bus error, empty --strace (crash BEFORE cosmo's
+tracer initializes → APE-loader phase or first crt instructions). Bisection results from
+user: cosmo-hello ✓, pipeline-probe (same codegen flags + emutls + threads, no Kotlin) ✓.
+So macOS + m1-loader + my pipeline fundamentals are fine; only the Kotlin binary fails.
+ELF program headers of failing vs working legs are structurally identical (16K-aligned).
+Learned: on Apple Silicon APE has NO arm64 Mach-O path — always the ape-m1 ELF loader
+(assimilate refuses -m -a on the fat). Next kit shipped: kotlin-hello.com (full pipeline,
+tiny program → size/content bisect), kotlin-arm-only.com (no fat composition), plus an
+lldb-on-the-loader recipe to finally capture the faulting PC.
