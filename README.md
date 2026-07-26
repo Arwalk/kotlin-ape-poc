@@ -27,11 +27,15 @@ container, qemu-user). To the best of our knowledge (searched thoroughly in July
 **this is the first time Kotlin has produced an APE binary** — prior art exists for
 Rust/OCaml/Nim/CPython, none for Kotlin.
 
-**Honest status of the "runs everywhere" claim**: verified on Linux (both architectures).
-macOS/Windows/BSD execution is *structurally addressed* (every identified OS-dependent
-ABI assumption is translated at runtime, see below) but **not yet executed on those
-systems** — this sandbox has no macOS/Windows hardware. `dist/RUN-ON-MACOS.md` lets you
-run it on your Mac: the fat binary runs **natively on Apple Silicon** (no Rosetta).
+**Verified execution matrix** (same `kotlin-poc.com` bytes everywhere):
+
+| OS / arch | Result |
+|---|---|
+| Linux aarch64 (native) | ✅ golden output |
+| Linux x86_64 (container + qemu-user) | ✅ golden output |
+| **macOS arm64 (Apple Silicon, native — no Rosetta)** | ✅ **golden output, verified on real hardware** (after fixing wall #8, which only Linux masked) |
+| Windows x86_64 | engineered for (no red zone, emulated TLS, translated constants), pending test |
+| BSDs | engineered for, untested |
 
 ## How it works
 
