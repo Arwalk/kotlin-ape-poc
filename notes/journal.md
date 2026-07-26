@@ -106,3 +106,20 @@ Learned: on Apple Silicon APE has NO arm64 Mach-O path — always the ape-m1 ELF
 (assimilate refuses -m -a on the fat). Next kit shipped: kotlin-hello.com (full pipeline,
 tiny program → size/content bisect), kotlin-arm-only.com (no fat composition), plus an
 lldb-on-the-loader recipe to finally capture the faulting PC.
+
+### 2026-07-27 — macOS root cause found and fixed: --wrap was link-global
+gc-sections hypothesis disproven by user (nogc Kotlin crashed, gc-sections probe ran).
+Re-examined the remaining delta: the -Wl,--wrap interposers. --wrap intercepts EVERY
+caller of mmap/open/clock_gettime/pthread_mutex_init — including cosmopolitan's own
+internals, whose arguments are cosmo-semantic (host-OS runtime constants), not glibc.
+On Linux cosmo's values == glibc's, so the mistranslation was the identity (invisible);
+on macOS (XNU values) my glibc→cosmo translator mangled cosmo's early fd-table mmap in
+__init_fds/_extend (whose result is unchecked) → store to unmapped 0x6fe000004 → the
+observed pre-strace SIGBUS/SIGSEGV. Also explains a latent Linux hazard: cosmo-internal
+pthread_mutex_init(attr) calls were being reinterpreted through glibc semantics.
+FIX: reverted to the plan's original scoped-interposition design — objcopy
+--redefine-syms shim/redirect.map applied to the KOTLIN object only (mmap→knshim_mmap,
+open, clock_gettime, mutexattr family, mutex_init); shims call the real cosmo functions
+directly; all -Wl,--wrap flags removed. Full Linux regression green (x86 container, fat
+native aarch64, fat in container). New artifacts shipped for macOS retest.
+Lesson recorded as wall #8: symbol interposition must be caller-scoped, not link-global.

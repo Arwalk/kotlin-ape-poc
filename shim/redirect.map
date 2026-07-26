@@ -1,0 +1,7 @@
+mmap knshim_mmap
+open knshim_open
+clock_gettime knshim_clock_gettime
+pthread_mutexattr_init knshim_pthread_mutexattr_init
+pthread_mutexattr_settype knshim_pthread_mutexattr_settype
+pthread_mutexattr_destroy knshim_pthread_mutexattr_destroy
+pthread_mutex_init knshim_pthread_mutex_init

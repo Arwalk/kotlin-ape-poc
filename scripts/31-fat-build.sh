@@ -52,6 +52,9 @@ sed -i 's/"target-features"="/"target-features"="+reserve-x18,+reserve-x28,/g' "
   -fpatchable-function-entry=7,6 \
   -o "$DIR/out_cosmo.o" "$DIR/out.ll"
 
+# 2b) Scope libc-translation shims to the Kotlin object only (see 30-path-b).
+"$COSMO/bin/aarch64-linux-cosmo-objcopy" --redefine-syms="$WORKSPACE/shim/redirect.map" "$DIR/out_cosmo.o"
+
 # 3) Shims with the aarch64 cosmo compiler.
 $CC -c -O2 -o "$DIR/knshim_misc.o"   "$WORKSPACE/shim/knshim_misc.c" -I"$WORKSPACE/shim"
 $CC -c -O2 -o "$DIR/knshim_emutls.o" "$WORKSPACE/shim/knshim_emutls.c"
@@ -64,14 +67,11 @@ $CXX -c -O2 -o "$DIR/knshim_gnucxx.o" "$WORKSPACE/shim/knshim_gnucxx.cc"
 UFLAGS=$("$LLVM/llvm-nm" "$DIR/out_cosmo.o" \
   | awk '$1=="w"{print $2}' | sort -u | grep -E '^(pthread_|sched_|__pthread_)' \
   | sed 's/^/-Wl,-u,/' | tr '\n' ' ')
-WRAPS="-Wl,--wrap=pthread_mutexattr_init -Wl,--wrap=pthread_mutexattr_settype \
-       -Wl,--wrap=pthread_mutexattr_destroy -Wl,--wrap=pthread_mutex_init \
-       -Wl,--wrap=mmap -Wl,--wrap=open -Wl,--wrap=clock_gettime"
 
 # shellcheck disable=SC2086
 $CXX -o "$DIR/poc-arm" "$DIR/out_cosmo.o" "$DIR/knshim_misc.o" "$DIR/knshim_emutls.o" \
   "$DIR/knshim_wraps.o" "$DIR/knshim_const.o" "$DIR/knshim_gnucxx.o" \
-  -Wl,--gc-sections $UFLAGS $WRAPS
+  -Wl,--gc-sections $UFLAGS
 
 ls -la "$DIR"/poc-arm*
 

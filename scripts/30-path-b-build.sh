@@ -58,6 +58,13 @@ sed -i 's/^attributes #\([0-9]*\) = { /attributes #\1 = { noredzone /' "$DIR/out
   -fpatchable-function-entry=18,16 \
   -o "$DIR/out_cosmo.o" "$DIR/out.ll"
 
+# 2b) Scope the libc-translation shims to the KOTLIN object only: rename the
+#     constant-taking symbols inside it (mmap -> knshim_mmap, ...). This must
+#     NOT be done with -Wl,--wrap, which is link-global and also intercepts
+#     cosmo-internal callers (their args are cosmo-semantic, not glibc) —
+#     that mistranslation crashed cosmo's early fd-table init on macOS.
+"$COSMO/bin/x86_64-linux-cosmo-objcopy" --redefine-syms="$WORKSPACE/shim/redirect.map" "$DIR/out_cosmo.o"
+
 # 3) Shims (cosmo headers).
 $CC -c -O2 -o "$DIR/knshim_misc.o"   "$WORKSPACE/shim/knshim_misc.c" -I"$WORKSPACE/shim"
 $CC -c -O2 -o "$DIR/knshim_emutls.o" "$WORKSPACE/shim/knshim_emutls.c"
@@ -67,13 +74,6 @@ $CC -c -O2 -o "$DIR/knshim_const.o"  "$WORKSPACE/shim/knshim_const.c" -I"$WORKSP
 # the konan sysroot's prebuilt libstdc++.a (which is x18-unsafe on aarch64).
 $CXX -c -O2 -o "$DIR/knshim_gnucxx.o" "$WORKSPACE/shim/knshim_gnucxx.cc"
 
-# glibc PTHREAD_MUTEX_RECURSIVE=1 is cosmo's NORMAL — translate the mutex-kind
-# protocol or Kotlin's recursive globalData mutex self-deadlocks in initRuntime.
-# mmap/open/clock_gettime carry baked Linux constants — translate to cosmo's
-# runtime-resolved host-OS constants (identity on Linux, correct elsewhere).
-WRAPS="-Wl,--wrap=pthread_mutexattr_init -Wl,--wrap=pthread_mutexattr_settype \
-       -Wl,--wrap=pthread_mutexattr_destroy -Wl,--wrap=pthread_mutex_init \
-       -Wl,--wrap=mmap -Wl,--wrap=open -Wl,--wrap=clock_gettime"
 
 # 4) Link. gthread code (inlined into the Kotlin bitcode and inside the sysroot
 #    libstdc++.a members) references pthread functions as WEAK undefined; ld.bfd
@@ -86,7 +86,7 @@ UFLAGS=$("$LLVM/llvm-nm" "$DIR/out_cosmo.o" \
 # shellcheck disable=SC2086
 $CXX -o "$DIR/poc-b.com" "$DIR/out_cosmo.o" "$DIR/knshim_misc.o" "$DIR/knshim_emutls.o" \
   "$DIR/knshim_wraps.o" "$DIR/knshim_const.o" "$DIR/knshim_gnucxx.o" \
-  -Wl,--gc-sections $UFLAGS $WRAPS "$@"
+  -Wl,--gc-sections $UFLAGS "$@"
 
 cp "$DIR/poc-b.com" "$DIR/poc-b-elf"
 "$COSMO/bin/assimilate" -x -f "$DIR/poc-b-elf"

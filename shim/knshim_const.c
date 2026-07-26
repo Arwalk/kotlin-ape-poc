@@ -1,11 +1,17 @@
-/* Linux-constant → cosmopolitan-constant translation for the three
- * constant-taking libc calls the Kotlin/Native output actually makes:
- *   mmap (MAP_* baked by the K/N allocator code),
- *   open (O_* baked),
- *   clock_gettime (CLOCK_* baked by libstdc++ chrono).
+/* Linux-constant → cosmopolitan-constant translation for the constant-taking
+ * libc calls the Kotlin/Native objects make: mmap (MAP_*), open (O_*),
+ * clock_gettime (CLOCK_*).
+ *
+ * These are wired up by renaming the symbols INSIDE the Kotlin object with
+ * `objcopy --redefine-syms shim/redirect.map` (mmap -> knshim_mmap, ...).
+ * Do NOT use -Wl,--wrap for this: --wrap is link-global and also intercepts
+ * cosmopolitan's OWN internal calls, which pass cosmo's runtime (host-OS)
+ * constants — on Linux the values coincide so it appears to work, on macOS
+ * it corrupts cosmo's early fd-table mmap and crashes before main.
+ *
  * cosmo's constants are runtime symbols carrying the HOST OS's values, so on
  * Linux this translation is the identity; on macOS/Windows/BSD it is what
- * makes the glibc-compiled callers correct. Linked with -Wl,--wrap=mmap etc.
+ * makes the glibc-compiled callers correct.
  */
 #include <sys/mman.h>
 #include <fcntl.h>
@@ -15,11 +21,7 @@
 #include <stdint.h>
 #include "glibc_abi.h"
 
-void *__real_mmap(void *addr, size_t len, int prot, int flags, int fd, int64_t off);
-int __real_open(const char *path, int flags, ...);
-int __real_clock_gettime(int clock, struct timespec *ts);
-
-void *__wrap_mmap(void *addr, size_t len, int prot, int gflags, int fd, int64_t off) {
+void *knshim_mmap(void *addr, size_t len, int prot, int gflags, int fd, int64_t off) {
     int cflags = 0;
     if (gflags & GLIBC_MAP_SHARED) cflags |= MAP_SHARED;
     if (gflags & GLIBC_MAP_PRIVATE) cflags |= MAP_PRIVATE;
@@ -27,10 +29,10 @@ void *__wrap_mmap(void *addr, size_t len, int prot, int gflags, int fd, int64_t 
     if (gflags & GLIBC_MAP_ANONYMOUS) cflags |= MAP_ANONYMOUS;
     if (gflags & GLIBC_MAP_NORESERVE) cflags |= MAP_NORESERVE;
     /* GLIBC_MAP_STACK and other hints have no portable cosmo equivalent; drop. */
-    return __real_mmap(addr, len, prot, cflags, fd, off); /* PROT_* values are universal */
+    return mmap(addr, len, prot, cflags, fd, off); /* PROT_* values are universal */
 }
 
-int __wrap_open(const char *path, int gflags, ...) {
+int knshim_open(const char *path, int gflags, ...) {
     int cflags;
     switch (gflags & GLIBC_O_ACCMODE) {
         case GLIBC_O_WRONLY: cflags = O_WRONLY; break;
@@ -50,12 +52,12 @@ int __wrap_open(const char *path, int gflags, ...) {
         va_start(ap, gflags);
         int mode = va_arg(ap, int);
         va_end(ap);
-        return __real_open(path, cflags, mode);
+        return open(path, cflags, mode);
     }
-    return __real_open(path, cflags);
+    return open(path, cflags);
 }
 
-int __wrap_clock_gettime(int gclock, struct timespec *ts) {
+int knshim_clock_gettime(int gclock, struct timespec *ts) {
     int c;
     switch (gclock) {
         case GLIBC_CLOCK_REALTIME:           c = CLOCK_REALTIME; break;
@@ -65,5 +67,5 @@ int __wrap_clock_gettime(int gclock, struct timespec *ts) {
         case GLIBC_CLOCK_MONOTONIC_RAW:      c = CLOCK_MONOTONIC; break;
         default: errno = EINVAL; return -1;
     }
-    return __real_clock_gettime(c, ts);
+    return clock_gettime(c, ts);
 }
