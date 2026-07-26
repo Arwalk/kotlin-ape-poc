@@ -58,11 +58,15 @@ PYEOF
 $CC -c -O2 -o "$DIR/knshim_misc.o"   "$WORKSPACE/shim/knshim_misc.c" -I"$WORKSPACE/shim"
 $CC -c -O2 -o "$DIR/knshim_emutls.o" "$WORKSPACE/shim/knshim_emutls.c"
 $CC -c -O2 -o "$DIR/knshim_wraps.o"  "$WORKSPACE/shim/knshim_wraps.c"
+$CC -c -O2 -o "$DIR/knshim_const.o"  "$WORKSPACE/shim/knshim_const.c" -I"$WORKSPACE/shim"
 
 # glibc PTHREAD_MUTEX_RECURSIVE=1 is cosmo's NORMAL — translate the mutex-kind
 # protocol or Kotlin's recursive globalData mutex self-deadlocks in initRuntime.
+# mmap/open/clock_gettime carry baked Linux constants — translate to cosmo's
+# runtime-resolved host-OS constants (identity on Linux, correct elsewhere).
 WRAPS="-Wl,--wrap=pthread_mutexattr_init -Wl,--wrap=pthread_mutexattr_settype \
-       -Wl,--wrap=pthread_mutexattr_destroy -Wl,--wrap=pthread_mutex_init"
+       -Wl,--wrap=pthread_mutexattr_destroy -Wl,--wrap=pthread_mutex_init \
+       -Wl,--wrap=mmap -Wl,--wrap=open -Wl,--wrap=clock_gettime"
 
 # 4) Link. gthread code (inlined into the Kotlin bitcode and inside the sysroot
 #    libstdc++.a members) references pthread functions as WEAK undefined; ld.bfd
@@ -74,7 +78,7 @@ UFLAGS=$({ "$LLVM/llvm-nm" "$STDCPP" 2>/dev/null; "$LLVM/llvm-nm" "$DIR/out_cosm
 
 # shellcheck disable=SC2086
 $CC -o "$DIR/poc-b.com" "$DIR/out_cosmo.o" "$DIR/knshim_misc.o" "$DIR/knshim_emutls.o" \
-  "$DIR/knshim_wraps.o" "$STDCPP" -Wl,--gc-sections $UFLAGS $WRAPS "$@"
+  "$DIR/knshim_wraps.o" "$DIR/knshim_const.o" "$STDCPP" -Wl,--gc-sections $UFLAGS $WRAPS "$@"
 
 cp "$DIR/poc-b.com" "$DIR/poc-b-elf"
 "$COSMO/bin/assimilate" -x -f "$DIR/poc-b-elf"

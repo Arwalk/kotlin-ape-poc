@@ -66,3 +66,13 @@ RESULTS (all byte-identical to the glibc golden output, exit codes correct incl.
   GC thread + mark workers) all run to completion as APE binaries.
 - Verified in the amd64 container AND on the aarch64 host via qemu-user on the assimilated ELF.
 Binary: 803KB APE containing Kotlin program + K/N runtime + cosmo libc + shims.
+
+### 2026-07-26 — Phase 4: hardening + verification + packaging complete
+- Cross-OS hardening: measured the ACTUAL constant-taking libc imports — only mmap, open,
+  clock_gettime. Added --wrap translators (identity on Linux — golden output unchanged ✓).
+- Path A control experiment: konan's prebuilt objects link with the same shims, spawn threads,
+  then deadlock on wall #4 (recursive mutex) — unfixable without IR access. Confirms the LLVM
+  module is the right integration boundary.
+- V1 format (MZqFpD ✓), V2 golden runs (container + host qemu ✓), exit codes ✓, dist/ packaged
+  (kotlin-poc.com/.exe/.elf + SHA256SUMS + RUN-ON-MACOS.md), README written.
+- Path C skipped: B succeeded and hardening covered the constants concern; noted as future work.
