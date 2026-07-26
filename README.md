@@ -1,5 +1,10 @@
 # Kotlin/Native → Cosmopolitan: Actually Portable Executables from Kotlin
 
+> **📖 For the complete technical account — background, methodology, all eight
+> ABI walls with their evidence, the macOS field-debugging story, and the
+> lessons for practitioners — see [WRITEUP.md](WRITEUP.md).** This README is
+> the quick reference.
+
 ## Verdict
 
 **Yes — it works.** This repo contains a working pipeline that compiles a real Kotlin
