@@ -132,3 +132,15 @@ After the scoped-interposition fix, the user ran on their arm64 Mac:
 - exit42 branch: exit code 42 correct.
 One binary now verified on: Linux aarch64 (native), Linux x86_64 (container + qemu),
 macOS arm64 (native, ape-m1 loader path). Windows x86_64 test next (user offered).
+
+### 2026-07-27 — Windows x86_64 VERIFIED ✅ (user hardware) — three OSes, one binary
+kotlin-poc.exe on Windows: FULL golden output (all CHECK lines identical, LINUX/X64
+banner as expected). Multi-threaded GC, exceptions, emutls, noredzone codegen all
+functioning through cosmo's WIN32 layer. Exit-code note: exit42 surfaced as 10752 =
+42<<8 — cosmopolitan's documented Windows convention (wait-status encoding, low byte
+= signal) so signals round-trip between cosmo processes; the value is correct, but
+native Windows callers reading %ERRORLEVEL% see the shifted form (README caveat).
+FINAL verified matrix for the same kotlin-poc bytes: Linux aarch64 native ✅,
+Linux x86_64 ✅, macOS arm64 native ✅, Windows x86_64 ✅. The original question —
+"can Kotlin/Native + cosmopolitan build cross-platform executables?" — is answered
+affirmatively on real hardware across all three major OSes.
