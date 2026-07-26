@@ -76,3 +76,22 @@ Binary: 803KB APE containing Kotlin program + K/N runtime + cosmo libc + shims.
 - V1 format (MZqFpD ✓), V2 golden runs (container + host qemu ✓), exit codes ✓, dist/ packaged
   (kotlin-poc.com/.exe/.elf + SHA256SUMS + RUN-ON-MACOS.md), README written.
 - Path C skipped: B succeeded and hardening covered the constants concern; noted as future work.
+
+### 2026-07-26 — STRETCH ACHIEVED: fat APE (x86_64 + aarch64), runs natively on both
+- Replaced the konan-sysroot libstdc++.a with knshim_gnucxx.cc: the 22 GNU-libstdc++-ABI
+  symbols re-implemented on cosmo, declared in plain `namespace std` so mangling/Itanium
+  ABI/vtable/typeinfo come out right (incl. non-trivial unique_ptr passing for
+  thread::_M_start_thread). x86 leg regression: golden identical.
+- aarch64 leg initially corrupted cosmo's TLS the moment Kotlin ran (garbage tids, phantom
+  ENOSYS strace, "No active runtimes" assert). ROOT CAUSE: K/N IR functions carry baked
+  "target-features" attributes which OVERRIDE -ffixed-x18/-ffixed-x28 during IR codegen —
+  the object used x28 (cosmo's TLS register) 310 times. Fix: sed-inject
+  +reserve-x18,+reserve-x28 into every target-features string → 0 uses → runs natively.
+  Same class of fix applied to x86: inject `noredzone` into all attribute groups (baked
+  attrs also override -mno-red-zone) for Windows-safety.
+- konanc -target linux_arm64 needed one extra dep (qemu-aarch64-static, prefetched; note:
+  container JVM egress doesn't work — everything must be pre-seeded, which we do anyway).
+- apelink (invocation mirrored from cosmocc -v): x86 .com.dbg + aarch64 ELF → 1.9MB fat APE.
+- VERIFIED: fat APE golden-identical natively on the aarch64 host (LINUX/ARM64 banner),
+  in the amd64 container (LINUX/X64), exit codes correct. dist/ now ships the fat binary;
+  it will run NATIVELY on the user's Apple Silicon Mac (ape-m1 loader), no Rosetta.

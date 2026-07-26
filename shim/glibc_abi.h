@@ -10,10 +10,11 @@
 
 #include <stdint.h>
 
-/* ---- struct stat (glibc x86_64, 144 bytes) ---- */
+/* ---- struct stat (glibc; arch-specific layout) ---- */
 struct glibc_timespec { int64_t tv_sec; int64_t tv_nsec; };
 
-struct glibc_stat {
+#if defined(__x86_64__)
+struct glibc_stat {                  /* x86_64: 144 bytes */
     uint64_t st_dev;                 /*   0 */
     uint64_t st_ino;                 /*   8 */
     uint64_t st_nlink;               /*  16 */
@@ -31,6 +32,29 @@ struct glibc_stat {
     int64_t  __glibc_reserved[3];    /* 120..144 */
 };
 _Static_assert(sizeof(struct glibc_stat) == 144, "glibc stat layout");
+#elif defined(__aarch64__)
+struct glibc_stat {                  /* aarch64 (glibc generic): 128 bytes */
+    uint64_t st_dev;                 /*   0 */
+    uint64_t st_ino;                 /*   8 */
+    uint32_t st_mode;                /*  16 */
+    uint32_t st_nlink;               /*  20 */
+    uint32_t st_uid;                 /*  24 */
+    uint32_t st_gid;                 /*  28 */
+    uint64_t st_rdev;                /*  32 */
+    uint64_t __pad1;                 /*  40 */
+    int64_t  st_size;                /*  48 */
+    int32_t  st_blksize;             /*  56 */
+    int32_t  __pad2;                 /*  60 */
+    int64_t  st_blocks;              /*  64 */
+    struct glibc_timespec st_atim;   /*  72 */
+    struct glibc_timespec st_mtim;   /*  88 */
+    struct glibc_timespec st_ctim;   /* 104 */
+    int32_t  __glibc_reserved[2];    /* 120..128 */
+};
+_Static_assert(sizeof(struct glibc_stat) == 128, "glibc stat layout");
+#else
+#error "unsupported architecture"
+#endif
 
 /* ---- pthread type sizes (glibc 2.19 x86_64) ----
  * cosmo sizes measured on this toolchain: mutex 40 (==glibc), cond 32 (<48),
