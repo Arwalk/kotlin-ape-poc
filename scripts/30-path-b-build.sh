@@ -19,6 +19,29 @@ docker exec "$KNC_CONTAINER" \
   /root/.konan/dependencies/llvm-19-x86_64-linux-essentials-109/bin/clang-19 \
   -S -emit-llvm -o "$CDIR/out.ll" -x ir "$CDIR/out.bc"
 
+# 1b) IR patch: ThreadRegistry's std::recursive_mutex. GNU libstdc++ constructs
+#     it by storing glibc's __kind=1 at mutex+16; cosmo keeps the type in a
+#     u64 _word at mutex+8 where 2 means RECURSIVE (and glibc's 1 means NORMAL
+#     to cosmo → self-deadlock in initRuntime). Rewrite the constructor store.
+python3 - "$DIR/out.ll" <<'PYEOF'
+import re, sys
+path = sys.argv[1]
+src = open(path).read()
+def patch(m):
+    body = m.group(0)
+    if 'i64 48' not in body or 'store i32 1' not in body:
+        raise SystemExit('ThreadRegistryC2: expected glibc recursive-mutex init pattern not found')
+    body = body.replace(', i64 48', ', i64 40')
+    body = re.sub(r'store i32 1, ptr (%\d+), align 8', r'store i64 2, ptr \1, align 8', body)
+    return body
+out, n = re.subn(r'define internal void @_ZN6kotlin2mm14ThreadRegistryC2Ev.*?\n}\n',
+                 patch, src, flags=re.S)
+if n != 1:
+    raise SystemExit(f'ThreadRegistryC2 definition matched {n} times, expected 1')
+open(path, 'w').write(out)
+print('patched ThreadRegistry recursive-mutex init (glibc kind=1 -> cosmo _word=2)')
+PYEOF
+
 # 2) IR -> object with cosmo-safe codegen (native aarch64 clang, cross to x86_64):
 #    - -femulated-tls: cosmo's TLS uses %gs:0x30 (patched GCC); stock clang can't
 #      emit that, and %fs-based TLS crashes (no fs base). Emulated TLS routes all
@@ -34,6 +57,12 @@ docker exec "$KNC_CONTAINER" \
 # 3) Shims (cosmo headers).
 $CC -c -O2 -o "$DIR/knshim_misc.o"   "$WORKSPACE/shim/knshim_misc.c" -I"$WORKSPACE/shim"
 $CC -c -O2 -o "$DIR/knshim_emutls.o" "$WORKSPACE/shim/knshim_emutls.c"
+$CC -c -O2 -o "$DIR/knshim_wraps.o"  "$WORKSPACE/shim/knshim_wraps.c"
+
+# glibc PTHREAD_MUTEX_RECURSIVE=1 is cosmo's NORMAL — translate the mutex-kind
+# protocol or Kotlin's recursive globalData mutex self-deadlocks in initRuntime.
+WRAPS="-Wl,--wrap=pthread_mutexattr_init -Wl,--wrap=pthread_mutexattr_settype \
+       -Wl,--wrap=pthread_mutexattr_destroy -Wl,--wrap=pthread_mutex_init"
 
 # 4) Link. gthread code (inlined into the Kotlin bitcode and inside the sysroot
 #    libstdc++.a members) references pthread functions as WEAK undefined; ld.bfd
@@ -45,7 +74,7 @@ UFLAGS=$({ "$LLVM/llvm-nm" "$STDCPP" 2>/dev/null; "$LLVM/llvm-nm" "$DIR/out_cosm
 
 # shellcheck disable=SC2086
 $CC -o "$DIR/poc-b.com" "$DIR/out_cosmo.o" "$DIR/knshim_misc.o" "$DIR/knshim_emutls.o" \
-  "$STDCPP" -Wl,--gc-sections $UFLAGS "$@"
+  "$DIR/knshim_wraps.o" "$STDCPP" -Wl,--gc-sections $UFLAGS $WRAPS "$@"
 
 cp "$DIR/poc-b.com" "$DIR/poc-b-elf"
 "$COSMO/bin/assimilate" -x -f "$DIR/poc-b-elf"

@@ -49,3 +49,20 @@ One entry per gate/milestone. This feeds the final README.
 - Current state: GC scheduler thread runs (10s condvar timer loop visible in --strace — cosmo condvars
   work with zero-initialized GNU-layout mutexes/condvars), main thread stuck in silent userspace spin
   during GC init handshake. Testing gc=stwms and gc=noop variants to isolate.
+
+### 2026-07-26 — 🎉 GATE G5 PASSED: Kotlin/Native APE runs with full golden output
+Root cause of the init deadlock (all GC modes): ThreadRegistry uses std::recursive_mutex.
+GNU libstdc++ constructs it by storing glibc __kind=1 at mutex+16; cosmo keeps the mutex type
+in a u64 _word at +8 where 1 means NORMAL and 2 means RECURSIVE → the mutex silently became
+non-recursive and initRuntime self-deadlocked on its designed nested lock.
+Diagnosed with a -Wl,--wrap lock logger (thread/mutex/caller addresses); pinned the mutex to
+globalDataInstance+40 and callers to initRuntime+978/+1306 via the .dbg symbols; found the
+constructor in out.ll to be 4 instructions (memset + store i32 1 @+48).
+FIX: automated IR patch in 30-path-b-build.sh rewrites the store to cosmo's encoding
+(store i64 2 @+40). Belt-and-suspenders: --wrap=pthread_mutexattr_settype/mutex_init translate
+the glibc mutex-kind protocol for any runtime-constructed attr path.
+RESULTS (all byte-identical to the glibc golden output, exit codes correct incl. exitProcess(42)):
+- gc=noop, gc=stwms, and DEFAULT pmcs (concurrent parallel mark, multi-threaded: scheduler +
+  GC thread + mark workers) all run to completion as APE binaries.
+- Verified in the amd64 container AND on the aarch64 host via qemu-user on the assimilated ELF.
+Binary: 803KB APE containing Kotlin program + K/N runtime + cosmo libc + shims.
