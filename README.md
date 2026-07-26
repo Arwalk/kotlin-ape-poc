@@ -34,8 +34,9 @@ Rust/OCaml/Nim/CPython, none for Kotlin.
 | Linux aarch64 (native) | ✅ golden output |
 | Linux x86_64 (container + qemu-user) | ✅ golden output |
 | **macOS arm64 (Apple Silicon, native — no Rosetta)** | ✅ **golden output, verified on real hardware** (after fixing wall #8, which only Linux masked) |
-| Windows x86_64 | engineered for (no red zone, emulated TLS, translated constants), pending test |
+| **Windows x86_64** | ✅ **golden output, verified on real hardware** (note: exit codes surface in cosmo's Windows convention, status ≪ 8 — `exit42` reads as 10752 in `%ERRORLEVEL%`) |
 | BSDs | engineered for, untested |
+| macOS x86_64 (Intel) | engineered for, untested |
 
 ## How it works
 
