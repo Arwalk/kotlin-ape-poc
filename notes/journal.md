@@ -123,3 +123,12 @@ open, clock_gettime, mutexattr family, mutex_init); shims call the real cosmo fu
 directly; all -Wl,--wrap flags removed. Full Linux regression green (x86 container, fat
 native aarch64, fat in container). New artifacts shipped for macOS retest.
 Lesson recorded as wall #8: symbol interposition must be caller-scoped, not link-global.
+
+### 2026-07-27 — macOS VERIFIED ✅ (user hardware, Apple Silicon)
+After the scoped-interposition fix, the user ran on their arm64 Mac:
+- kotlin-hello.com: prints hello.
+- kotlin-poc.com: FULL golden output natively (LINUX/ARM64 banner, args echo,
+  features, exceptions, GC churn with 0 badSurvivors, chain=50).
+- exit42 branch: exit code 42 correct.
+One binary now verified on: Linux aarch64 (native), Linux x86_64 (container + qemu),
+macOS arm64 (native, ape-m1 loader path). Windows x86_64 test next (user offered).
