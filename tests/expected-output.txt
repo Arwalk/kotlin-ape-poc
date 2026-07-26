@@ -1,0 +1,6 @@
+CHECK: kotlin-native 2.3.21 on LINUX/X64
+CHECK: args=[]
+CHECK: features point=Point(x=3, y=4) doubled=2+4+6 lambda=42 s=NILTOK
+CHECK: exceptions caught=boom finally=yes npe-caught deep=deep
+CHECK: gc garbageChecksum=20004900 survivors=50 badSurvivors=0 chain=50
+CHECK: done

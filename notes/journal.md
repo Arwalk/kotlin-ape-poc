@@ -29,3 +29,23 @@ One entry per gate/milestone. This feeds the final README.
   * __cxa_thread_atexit_impl EXISTS in cosmo 4.0.2. __xstat family, __tls_get_addr, _chk fortify absent.
   * cosmo's only real C++ runtime is LLVM libc++ (libstdc++.a is an 8-byte stub).
   * cosmo clang canonical flags captured (incl. -mno-tls-direct-seg-refs, -fno-pie, x28 reservation on arm64).
+
+### 2026-07-26 — Phase 1+2: measurements, G4 pass, G5 debugging
+- M2: libpoc.a = ONE merged object, only 101 undefined symbols. pthread 17/17 satisfiable
+  (NO pthread_attr_* referenced at all — threads created with NULL attrs → attr-size hazard moot).
+  C++ gap = 22 GNU libstdc++ internals (std::thread/condition_variable/chrono/list/rbtree/exception_ptr).
+  glibc-only glue needed: __fxstat, isnan, dladdr, __pthread_key_create, get_nprocs (5 tiny functions).
+- Bitcode: K/N's LLVM-19 fork writes bitcode other 19.x builds reject ("Invalid record") — but its own
+  bundled clang 19.1.4 converts to textual IR fine; standard triple/datalayout. Ubuntu clang 19.1.7
+  compiles that IR with cosmo-safe flags in ~2s (G4 PASS).
+- Link closed after just 2 iterations: out_cosmo.o + 2 shim files + konan sysroot libstdc++.a
+  → 795KB APE. Runs: APE self-load machinery all works (zipos, symtab, dlmalloc arenas).
+- Crash #1: fs_base=0 at first Kotlin TLS access. Cosmo TLS = `movq %gs:0x30` (patched GCC, TEB-style);
+  stock clang can't emit it → switched to -femulated-tls + hand-written __emutls_get_address over
+  pthread keys (knshim_emutls.c). BONUS: TLS becomes OS-portable by construction.
+- Crash #2: `call 0x0` in initRuntime — gthread WEAK pthread refs; ld.bfd doesn't extract archive
+  members for weak refs → forced with -Wl,-u,<sym> for the whole weak set (incl. inside libstdc++.a
+  members: pthread_cond_wait etc.).
+- Current state: GC scheduler thread runs (10s condvar timer loop visible in --strace — cosmo condvars
+  work with zero-initialized GNU-layout mutexes/condvars), main thread stuck in silent userspace spin
+  during GC init handshake. Testing gc=stwms and gc=noop variants to isolate.
