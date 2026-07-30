@@ -16,7 +16,12 @@ cp "$X86" "$DIST/kotlin-poc-linux-x86_64.elf"
 rm -f "$DIST/kotlin-poc-linux-x86_64.elf.bak"
 chmod +x "$DIST"/kotlin-poc*
 
-(cd "$DIST" && sha256sum kotlin-poc.com kotlin-poc.exe kotlin-poc-x86_64-only.com kotlin-poc-linux-x86_64.elf > SHA256SUMS)
+# Checksum EVERYTHING shipped in dist/ (the headline artifacts plus the
+# hand-added bisection binaries, ape-m1 and ape-m1.c), not just the four files
+# this script copies — regenerating must never silently drop entries.
+# Docs (*.md) are excluded so editing them doesn't invalidate the sums.
+(cd "$DIST" && find . -maxdepth 1 -type f ! -name SHA256SUMS ! -name '*.md' -printf '%f\n' \
+  | LC_ALL=C sort | xargs sha256sum > SHA256SUMS)
 
 echo "--- format ---"
 head -c 8 "$DIST/kotlin-poc.com" | od -c | head -1

@@ -1,9 +1,9 @@
 # Running the Kotlin APE on your Mac
 
 `kotlin-poc.com` is an **Actually Portable Executable** built from Kotlin source
-(`src/kotlin/main.kt`). The same file runs on Linux, macOS, Windows, and BSDs.
-It is a **fat binary** (x86_64 + aarch64), so on Apple Silicon it runs
-**natively — no Rosetta needed**.
+(`src/kotlin/main.kt`). The same file runs on Linux, macOS, and Windows
+(verified); the BSDs are engineered for but untested. It is a **fat binary**
+(x86_64 + aarch64), so on Apple Silicon it runs **natively — no Rosetta needed**.
 
 ## Steps
 

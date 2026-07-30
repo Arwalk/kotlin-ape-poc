@@ -61,7 +61,9 @@ int __pthread_key_create(pthread_key_t *key, void (*destructor)(void *)) {
 int isnan(double x) { return __builtin_isnan(x); }
 int __isnan(double x) { return __builtin_isnan(x); }
 
-/* glibc-ism used by libstdc++'s std::thread::hardware_concurrency. */
+/* glibc-ism historically used by libstdc++'s std::thread::hardware_concurrency.
+ * Unreferenced by the measured binary (knshim_gnucxx.cc implements
+ * hardware_concurrency directly on sysconf); kept as a defensive companion. */
 int get_nprocs(void) {
     long n = sysconf(_SC_NPROCESSORS_ONLN);
     return n > 0 ? (int)n : 1;

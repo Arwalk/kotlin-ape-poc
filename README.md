@@ -17,6 +17,7 @@ both x86_64 and aarch64 code:
 $ file dist/kotlin-poc.com     # MZqFpD polyglot: PE + ELF + Mach-O + shell script in one file
 $ ./dist/kotlin-poc.com        # on an arm64 host:
 CHECK: kotlin-native 2.3.21 on LINUX/ARM64
+CHECK: args=[]
 CHECK: features point=Point(x=3, y=4) doubled=2+4+6 lambda=42 s=NILTOK
 CHECK: exceptions caught=boom finally=yes npe-caught deep=deep
 CHECK: gc garbageChecksum=20004900 survivors=50 badSurvivors=0 chain=50
@@ -70,17 +71,20 @@ Kotlin 2.3.21 was chosen deliberately: its LLVM 19 matches cosmocc's bundled cla
 |---|------|---------|--------|
 | 1 | **TLS**: cosmo's thread-locals use `movq %gs:0x30` (patched GCC, Windows-TEB-style); stock LLVM emits `%fs:`-relative TLS, and cosmo never sets an fs base | SIGSEGV at first Kotlin TLS access (`fs_base=0`) | `-femulated-tls` at codegen + a 70-line `__emutls_get_address` over cosmo pthread keys (`shim/knshim_emutls.c`). Bonus: TLS becomes segment-register-free, i.e. portable to every OS by construction |
 | 2 | **Weak gthread refs**: libstdc++'s "are threads active?" pattern references `pthread_*`/`sched_yield` as *weak* undefined; ld.bfd doesn't extract archive members for weak refs → they silently link as address 0 | `call 0x0` crashes in `initRuntime` and `condition_variable::wait` | Force extraction with `-Wl,-u,<sym>` for the full weak set, computed automatically from the inputs |
-| 3 | **glibc-only symbols**: glibc 2.19 objects call `__fxstat`, function-form `isnan`, `dladdr`, `__pthread_key_create`, `get_nprocs` — absent in cosmo | undefined references | 5 small functions in `shim/knshim_misc.c`, incl. cosmo→glibc `struct stat` layout translation |
+| 3 | **glibc-only symbols**: glibc 2.19 objects call `__fxstat`, function-form `isnan`, `dladdr`, `__pthread_key_create` — absent in cosmo | undefined references | 4 small functions in `shim/knshim_misc.c` (plus defensive companions `__xstat`/`__lxstat`/`__isnan`/`get_nprocs`), incl. cosmo→glibc `struct stat` layout translation |
 | 4 | **Constant-ABI clash (the subtle one)**: glibc `PTHREAD_MUTEX_RECURSIVE=1`, but cosmo's `1` means NORMAL. Kotlin's `ThreadRegistry` uses `std::recursive_mutex`, whose GNU constructor stores glibc `__kind=1` at mutex offset 16; cosmo reads its type from a u64 at offset 8 | mutex silently non-recursive → deterministic self-deadlock in `initRuntime` (all GC modes) | Automated IR patch rewrites the 4-instruction constructor (`store i32 1 @+48` → `store i64 2 @+40`); plus `knshim_pthread_mutex*` translators (wired per wall #8) for any runtime `pthread_mutexattr_settype` path |
-| 5 | **Runtime-value constants**: cosmo's `O_*`/`MAP_*`/`CLOCK_*` are runtime symbols carrying the *host OS's* values; glibc-compiled code passes hardcoded Linux values (works on Linux by coincidence, wrong elsewhere) | would misbehave on macOS/Windows only | `knshim_{mmap,open,clock_gettime}` translate Linux→cosmo constants (`shim/knshim_const.c`), wired into the Kotlin object per wall #8. These three are the *only* constant-taking libc imports the binary makes |
-| 6 | **IR attributes override codegen flags**: Kotlin's IR functions carry baked `"target-features"` / attribute groups; command-line `-ffixed-x28`/`-mno-red-zone` do NOT apply to them during IR codegen | on aarch64 the object used **x28 — cosmo's TLS register** (310 uses) → cosmo's own TLS corrupted the instant Kotlin code ran (garbage tids, spurious ENOSYS, assert) | Inject `+reserve-x18,+reserve-x28` into every `target-features` string and `noredzone` into every attribute group, as an automated IR patch |
+| 5 | **Runtime-value constants**: cosmo's `O_*`/`MAP_*`/`CLOCK_*` are runtime symbols carrying the *host OS's* values; glibc-compiled code passes hardcoded Linux values (works on Linux by coincidence, wrong elsewhere) | would misbehave on macOS/Windows only | `knshim_{mmap,open,clock_gettime}` translate Linux→cosmo constants (`shim/knshim_const.c`), wired into the Kotlin object per wall #8. Measured (M5): `mmap` and `open` are the only constant-taking libc imports the shipped Kotlin object makes — the `clock_gettime` redirect is defensive (chrono clocks go through `knshim_gnucxx`, which is compiled against cosmo headers and correct by construction) |
+| 6 | **IR attributes override codegen flags**: Kotlin's IR functions carry baked `"target-features"` / attribute groups; command-line `-ffixed-x28`/`-mno-red-zone` do NOT apply to them during IR codegen | on aarch64 the object used **x28 — cosmo's TLS register** (320 uses, reproduced in M5-baseline) → cosmo's own TLS corrupted the instant Kotlin code ran (garbage tids, spurious ENOSYS, assert) | Inject `+reserve-x18,+reserve-x28` into every `target-features` string and `noredzone` into every attribute group, as an automated IR patch |
 | 7 | **C++ runtime**: Kotlin's runtime references 22 GNU libstdc++ internals (std::thread/condition_variable/chrono/list/rbtree/exception_ptr); cosmo ships only LLVM libc++ — and the konan sysroot's prebuilt `libstdc++.a` is x18-unsafe on aarch64 | undefined references / register clobbering | `shim/knshim_gnucxx.cc`: a ~250-line GNU-ABI compat library — the 22 symbols re-implemented on cosmo primitives, declared in plain `namespace std` so mangling, Itanium argument passing, and `_State`'s vtable/typeinfo come out exactly right. Itanium-ABI symbols (`__cxa_*`, personality, operator new) come from cosmo's own C++ runtime, shared by both ABIs |
 | 8 | **Interposition must be caller-scoped**: `-Wl,--wrap` on `mmap`/`clock_gettime`/`pthread_mutex_init` also intercepts *cosmopolitan's own internal calls*, whose arguments are cosmo-semantic (host-OS runtime values), not glibc | invisible on Linux (values coincide — the translation was the identity); on macOS it corrupted cosmo's early fd-table mmap (`__init_fds`/`_extend`, unchecked result) → SIGBUS before `main`, found via lldb on the ape-m1 loader | `objcopy --redefine-syms shim/redirect.map` renames the symbols inside the **Kotlin object only** (`mmap`→`knshim_mmap`, …); shims call the real cosmo functions; no `--wrap` anywhere |
 
 Measured input surface (see `reports/`): the whole Kotlin program+runtime is **one object
-file with only 101 undefined symbols** — 17 pthread (all satisfiable; no `pthread_attr_*`
-at all), 36 libc (31 native, 5 shimmed), 46 C++ (24 native, 22 via the `knshim_gnucxx`
-compat library), zero red-zone stores in the recompiled code, zero `%fs` after emulated TLS.
+file with only 99 undefined symbols** — 17 pthread (all satisfiable; no `pthread_attr_*`
+at all), 34 libc (31 native, 3 shimmed), 46 C++ (24 native, 22 via the `knshim_gnucxx`
+compat library), and 2 glibc-only (`__fxstat` translated, `__tls_get_addr` eliminated by
+the codegen switch). Measured output (`reports/measurements.md` M5, both legs of the
+shipped object): zero red-zone stores, zero `%fs`, zero x28 uses — versus 1,231 `%fs`
+instructions / 320 x28 uses when the same IR is compiled without the fixes.
 
 ## Why recompiling the IR (Path B) rather than linking Kotlin's objects (Path A)?
 
@@ -101,15 +105,16 @@ binfmt/container parts and run konanc directly.
 scripts/01-install-cosmocc.sh     # cosmocc 4.0.2 → /opt/cosmocc, native LLVM 19
 scripts/02-binfmt-container.sh    # qemu binfmt (PF flags) + amd64 build container 'knc'
 scripts/03-install-kotlin.sh      # kotlin-native 2.3.21 + pre-seeded ~/.konan deps
-scripts/10-build-kotlin.sh        # main.kt → libpoc.a, out.bc, golden output
+scripts/10-build-kotlin.sh        # main.kt → libpoc.a + out.bc for BOTH targets
+                                  #   (linux_x64 → pathb/, linux_arm64 → arm64/), golden output
 scripts/11-measure-symbols.sh     # the ABI-surface measurements → reports/
 scripts/30-path-b-build.sh ~/kncosmo-build/pathb    # x86_64 out.bc → APE
 scripts/31-fat-build.sh           # aarch64 leg + apelink → fat APE
 scripts/40-verify.sh              # format + golden-output + exit-code checks (both arches)
-scripts/90-dist.sh                # package dist/
+scripts/41-measure-output.sh      # M5: scan the shipped objects → reports/ (--with-baseline
+                                  #   also reproduces the pre-fix %fs / x28 numbers)
+scripts/90-dist.sh                # package dist/ + SHA256SUMS over everything shipped
 ```
-(The aarch64 leg needs `konanc -target linux_arm64` output in `~/kncosmo-build/arm64` —
-see `notes/journal.md` for the dependency pre-fetch details.)
 
 ## Limitations and caveats
 
@@ -150,8 +155,11 @@ rebuild — the stock Kotlin compiler's output is transformed post-hoc.
 
 `WRITEUP.md` the complete technical account · `src/kotlin/main.kt` PoC program ·
 `shim/` the translation layer (`glibc_abi.h`, `knshim_{misc,emutls,wraps,const}.c`,
-`knshim_gnucxx.cc`, `redirect.map`) · `scripts/` reproducible pipeline ·
+`knshim_gnucxx.cc`, `redirect.map`; `knshim_lockdiag.c` is the wall-4 diagnostic
+logger, not linked into shipped binaries) · `scripts/` reproducible pipeline ·
 `reports/` measured evidence (symbol inventories, toolchain ABI facts) ·
-`notes/journal.md` gate-by-gate lab notebook · `dist/` the artifacts
-(`kotlin-poc.com`/`.exe` + debug/bisection binaries + `RUN-ON-MACOS.md`) ·
-`tests/expected-output.txt` golden output.
+`notes/journal.md` gate-by-gate lab notebook · `launcher/` Path A control
+experiment (kept as the artifact of a disproven path) · `dist/` the artifacts
+(`kotlin-poc.com`/`.exe` + debug/bisection binaries + `RUN-ON-MACOS.md`, all
+covered by `SHA256SUMS`) · `tests/expected-output.txt` golden output ·
+`LICENSE` ISC.

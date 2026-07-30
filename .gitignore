@@ -1,0 +1,7 @@
+# Local tooling state — never commit
+.claude/
+.jj/
+
+# Stray debug/trace artifacts
+ktrace.txt
+*.bak

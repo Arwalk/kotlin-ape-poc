@@ -52,6 +52,8 @@ ABSENT: `__xstat`/`__fxstat`/`__lxstat` (old-glibc stat wrappers), `__tls_get_ad
 | pthread_t | 8 | 8 | ✅ |
 
 → The pthread ABI problem reduces to translating the `pthread_attr_*` family (+ attr arg of `pthread_create`).
+  **Superseded by M2** (`measurements.md`): the Kotlin/Native output references *no* `pthread_attr_*`
+  symbol at all (threads are created with NULL attrs), so even that translation turned out unnecessary.
 
 ## Kotlin/Native 2.3.21 side facts
 - Dist at /opt/kotlin-native; deps pre-fetched into ~/.konan/{cache,dependencies}:

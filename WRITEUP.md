@@ -51,7 +51,7 @@ compilation model has three properties that turned out to be decisive:
    Struct layouts, constants, and libstdc++ ABI references are *baked into the
    bitcode*.
 3. **Version alignment opportunity.** Kotlin 2.3.21 uses **LLVM 19** — the same
-   major version as cosmopolitan 4.0.2's bundled clang (19.1.0). Kotlin 2.4
+   major version as cosmopolitan 4.0.2's bundled clang (19.1.0-rc3). Kotlin 2.4
    moved to LLVM 21, which would have broken IR compatibility. Choosing 2.3.21
    was deliberate.
 
@@ -80,7 +80,7 @@ and aarch64. Key mechanics that matter here:
   by a patched GCC; reserved register **x28** on aarch64, with **x18** also
   reserved), no `__xstat`-family, no `__tls_get_addr`, no fortify `_chk`
   functions.
-- **Toolchain**: GCC 14.1.0 + clang 19.1.0 drivers, GNU ld.bfd with a special
+- **Toolchain**: GCC 14.1.0 + clang 19.1.0-rc3 drivers, GNU ld.bfd with a special
   `ape.lds`, `apelink` to fuse per-arch links into one fat APE, `assimilate`
   to convert an APE in place into a plain native executable, and — crucially
   for debugging — **built-in `--strace` and `--ftrace` flags in every binary**.
@@ -132,7 +132,7 @@ giving the comparison real evidence):
 
 One nonobvious detail made Path B viable at all: **Kotlin's LLVM 19 fork
 writes bitcode that other 19.x builds reject** (`error: Invalid record` from
-both Ubuntu clang 19.1.7 and cosmo's clang 19.1.0). Its *own* bundled clang
+both Ubuntu clang 19.1.7 and cosmo's clang 19.1.0-rc3). Its *own* bundled clang
 19.1.4 reads it fine — and **textual IR is portable where bitcode is not**.
 Hence the `.bc → .ll` hop through Kotlin's own clang, after which any clang 19
 can compile it.
@@ -164,7 +164,7 @@ can compile it.
         │     pthread_mutexattr_*→…, pthread_mutex_init→…)          interposition)
         ▼
         │  <arch>-unknown-cosmo-c++  out_cosmo.o
-        │       shim/knshim_misc.o      (5 glibc-only functions, stat translation)
+        │       shim/knshim_misc.o      (glibc-only glue: 4 measured symbols + companions)
         │       shim/knshim_emutls.o    (portable TLS runtime, wall #1)
         │       shim/knshim_wraps.o     (mutex-kind protocol, wall #4)
         │       shim/knshim_const.o     (Linux→cosmo constants, wall #5)
@@ -190,14 +190,20 @@ world was inventoried (`scripts/11-measure-symbols.sh`, results in
 `reports/`). This step converted the project from folklore ("cosmo isn't
 glibc-compatible, this can't work") into an engineering checklist:
 
-**The whole program + runtime + stdlib has only 101 undefined symbols.**
+**The whole program + runtime + stdlib has only 99 undefined symbols.**
 
 | bucket | count | satisfied by cosmo as-is | needs work |
 |---|---|---|---|
-| plain libc | 36 | 31 | 5 tiny functions |
+| plain libc | 34 | 31 | 3 tiny functions (`isnan`, `__pthread_key_create`, `dladdr`) |
 | glibc-only | 2 | 0 | `__fxstat` (translate), `__tls_get_addr` (eliminated by codegen) |
 | C++ ABI | 46 | 24 (Itanium-common: `__cxa_*`, `_Znwm`, personality) | 22 GNU libstdc++ internals |
 | pthread | 17 | **17** | 0 |
+
+(Seven of the 99 are referenced only *weakly* — the wall-#2 gthread set;
+`reports/symbols.csv` carries a `weak` column for them. An earlier revision of
+this census reported 101: the extra two rows were parser artifacts — llvm-nm's
+blank line and the archive-member header — a bug in our own tooling that this
+document's "measure, don't trust" rule eventually caught.)
 
 Three findings de-risked everything:
 
@@ -223,9 +229,14 @@ Three findings de-risked everything:
    re-implement by hand (wall #7).
 
 The constant-taking libc imports — the cross-OS danger zone — were similarly
-enumerated: **only `mmap`, `open`, and `clock_gettime`** (plus `munmap`,
-`write`, `nanosleep`, which take no constants). The translation layer needed
-to make the binary OS-correct is three functions.
+enumerated, this time against the object that actually ships (`out_cosmo.o`;
+`reports/measurements.md` M5): **only `mmap` and `open`** — the rest of the
+leg's libc surface (`munmap`, `write`, `sleep`) takes no translatable
+constants. The shim layer additionally carries a `clock_gettime` translator
+behind a `redirect.map` entry, but M5 shows the Kotlin object never imports
+it: all chrono/clock traffic goes through `knshim_gnucxx.cc`, which is
+compiled against cosmo's own headers and is therefore correct by construction.
+The translation layer needed to make the binary OS-correct is two functions.
 
 ---
 
@@ -247,7 +258,8 @@ fs_base = 0
 ```
 
 Our codegen had emitted standard Linux local-exec TLS — 1,231 `%fs:`-relative
-instructions — but cosmo never sets up an FS segment. Disassembling what
+instructions (reproduced in `reports/measurements.md` M5-baseline) — but cosmo
+never sets up an FS segment. Disassembling what
 cosmo's *own* compiler emits for a `__thread` variable revealed its scheme:
 
 ```asm
@@ -261,7 +273,8 @@ A patched GCC emits this; stock clang cannot.
 thread-local access into a call to `__emutls_get_address()` — and implement
 that function (70 lines, `shim/knshim_emutls.c`) over cosmo's pthread keys:
 lazy per-variable index assignment, lazily grown per-thread slot vector, key
-destructor frees at thread exit. After recompile: **0** `%fs:` instructions,
+destructor frees at thread exit. After recompile: **0** `%fs:` instructions
+(M5 scans the shipped object),
 one new undefined symbol, and — the strategic bonus — Kotlin's TLS became
 **segment-register-free and therefore portable to every OS by construction**.
 On aarch64 the same choice sidesteps the TPIDR_EL0-vs-x28 conflict entirely.
@@ -283,22 +296,27 @@ to 0. `sched_yield` (referenced *only* weakly) became `call 0x0`; one round
 later the same disease appeared one layer deeper (`pthread_cond_wait`
 referenced weakly from inside `condition_variable.o`).
 
-**Fix.** Enumerate every weak `pthread_*`/`sched_*` reference across all link
-inputs with `llvm-nm` and force extraction with `-Wl,-u,<symbol>` —
-generated automatically in the build script, so the set tracks the inputs.
+**Fix.** Enumerate every weak `pthread_*`/`sched_*` reference in the Kotlin
+object with `llvm-nm` and force extraction with `-Wl,-u,<symbol>` — generated
+automatically in the build script, so the set tracks the input. (Once
+`knshim_gnucxx.cc` replaced the prebuilt `libstdc++.a` in wall #7,
+`out_cosmo.o` became the only link input with weak gthread references.)
 
-### Wall 3 — five glibc-only symbols
+### Wall 3 — four glibc-only symbols
 
+The measured undefined set (M2) contains four glibc-isms cosmo lacks.
 Old-glibc sysroots route `fstat()` through `__fxstat(ver, fd, buf)`; cosmo has
 no such symbol, and its `struct stat` is a custom cross-OS layout, so
-`shim/knshim_misc.c` provides `__xstat`/`__lxstat`/`__fxstat` with
-field-by-field translation into the glibc layout (declared by hand, per-arch,
-in `shim/glibc_abi.h` — glibc's x86_64 and aarch64 `struct stat` differ).
-Plus three one-liners: function-form `isnan` (glibc exports a real function;
-cosmo only has the macro), `__pthread_key_create` (glibc-internal alias used
-by gthread), `get_nprocs` (used by `std::thread::hardware_concurrency`), and
-a fail-soft `dladdr` stub (no dynamic linker in a static APE; Kotlin stack
-traces degrade to raw addresses).
+`shim/knshim_misc.c` provides `__fxstat` with field-by-field translation into
+the glibc layout (declared by hand, per-arch, in `shim/glibc_abi.h` — glibc's
+x86_64 and aarch64 `struct stat` differ). Plus three one-liners: function-form
+`isnan` (glibc exports a real function; cosmo only has the macro),
+`__pthread_key_create` (glibc-internal alias used by gthread), and a fail-soft
+`dladdr` stub (no dynamic linker in a static APE; Kotlin stack traces degrade
+to raw addresses). The shim file also carries defensive companions outside the
+measured set — `__xstat`/`__lxstat` (the path-form stat wrappers),
+`__isnan`, and `get_nprocs` (now unreferenced: `hardware_concurrency` is
+implemented directly in `knshim_gnucxx.cc` on `sysconf`).
 
 With walls 1–3 handled, **the link closed after just two iterations** and the
 APE booted far enough to exercise cosmo's self-load machinery (zipos, symbol
@@ -392,8 +410,9 @@ own* TLS the instant Kotlin code ran: garbage thread ids
 `ENOSYS`, then a bogus "No active runtimes allowed" assert — while a probe
 program built with the *same flags* ran perfectly.
 
-**Cause.** `llvm-objdump` counted **310 uses of x28** — cosmo's reserved
-aarch64 TLS register — despite `-ffixed-x28` on the command line. Kotlin's IR
+**Cause.** `llvm-objdump` counted **320 uses of x28** — cosmo's reserved
+aarch64 TLS register — despite `-ffixed-x28` on the command line (the count is
+reproduced from unpatched IR in `reports/measurements.md` M5-baseline). Kotlin's IR
 functions carry their own baked attribute lists:
 
 ```llvm
@@ -408,7 +427,8 @@ attribute*).
 **Fix.** Two automated text patches before codegen: inject
 `+reserve-x18,+reserve-x28,` into every `"target-features"` string (aarch64)
 and `noredzone` into every attribute group (x86_64). After the patch: **0**
-x28 uses; the arm64 leg ran natively, and `apelink` fused the fat binary that
+x28 uses and **0** red-zone stores in the shipped objects (measured in M5);
+the arm64 leg ran natively, and `apelink` fused the fat binary that
 runs on both architectures. This is a generalizable LLVM gotcha for anyone
 consuming another compiler's IR.
 
@@ -632,22 +652,31 @@ ordinary x86_64 Linux box the emulation layers simply drop out.
 README.md                 quick reference: verdict, walls table, matrix, repro
 WRITEUP.md                this document
 notes/journal.md          chronological lab notebook (every gate, every fix)
-reports/                  measured evidence: symbols.csv, measurements.md,
-                          cosmocc-inventory.md
+reports/                  measured evidence: symbols.csv, measurements.md
+                          (M1–M4 inputs, M5 shipped objects + reproduced
+                          baselines), cosmocc-inventory.md
 src/kotlin/main.kt        the PoC program (GC churn, exceptions, exit codes)
 shim/                     glibc_abi.h, knshim_{misc,emutls,wraps,const}.c,
-                          knshim_gnucxx.cc, redirect.map
+                          knshim_gnucxx.cc, redirect.map; knshim_lockdiag.c is
+                          the wall-4 --wrap diagnostic logger (§8.4), never
+                          linked into shipped binaries
+launcher/                 Path A control experiment (§3) — kept as the
+                          artifact of the disproven path; poc_api.h is
+                          generated into patha/ by 10-build-kotlin.sh
 scripts/01…90             reproducible pipeline (env → toolchains → build →
-                          measure → per-arch legs → fat link → verify → dist)
+                          measure → per-arch legs → fat link → verify →
+                          output-measure → dist)
 tests/expected-output.txt golden output
 dist/                     kotlin-poc.com/.exe (fat APE), arch variants,
-                          debug/bisection binaries, ape-m1.c, SHA256SUMS
-git log                   16+ commits, one per gate/fix — the history is part
+                          debug/bisection binaries, ape-m1 + ape-m1.c,
+                          SHA256SUMS over every shipped file
+LICENSE                   ISC
+git log                   one commit per gate/fix — the history is part
                           of the documentation
 ```
 
 **Versions**: Kotlin/Native 2.3.21 (LLVM 19; bundled clang 19.1.4) ·
-cosmopolitan 4.0.2 (GCC 14.1.0, clang 19.1.0, `apelink`, `ape-m1`) ·
+cosmopolitan 4.0.2 (GCC 14.1.0, clang 19.1.0-rc3, `apelink`, `ape-m1`) ·
 Ubuntu clang 19.1.7 for IR codegen · konan sysroots gcc-8.3.0 /
 glibc 2.19 (x86_64), 2.25 (aarch64).
 

@@ -33,7 +33,11 @@ NMC="$COSMO/bin/x86_64-linux-cosmo-nm"
 } > "$R/measurements.md"
 
 # --- M2: undefined-symbol inventory ----------------------------------------
-"$LLVM/llvm-nm" -u "$A" 2>/dev/null | awk '{print $NF}' | sort -u > "$S/undef.txt"
+# Keep only real "<U|w> <symbol>" lines: llvm-nm's output also contains blank
+# lines and the archive-member header ("libpoc.a.o:"), which must not be
+# counted. Keep BOTH strong (U) and weak (w) undefineds — the weak ones are
+# the gthread references of wall #2 and belong in the census.
+"$LLVM/llvm-nm" -u "$A" 2>/dev/null | awk 'NF==2 {print $1","$2}' | sort -u -t, -k2 > "$S/undef.txt"
 
 classify() {
   case "$1" in
@@ -45,12 +49,13 @@ classify() {
   esac
 }
 
-echo "symbol,bucket,in_libcosmo,in_libcxx" > "$R/symbols.csv"
-while IFS= read -r sym; do
+echo "symbol,bucket,in_libcosmo,in_libcxx,weak" > "$R/symbols.csv"
+while IFS=, read -r kind sym; do
   b=$(classify "$sym")
   c1=$(grep -qxF "$sym" "$S/cosmo.def" && echo yes || echo no)
   c2=$(grep -qxF "$sym" "$S/cxx.def" && echo yes || echo no)
-  echo "$sym,$b,$c1,$c2"
+  w=$([ "$kind" = "w" ] && echo yes || echo no)
+  echo "$sym,$b,$c1,$c2,$w"
 done < "$S/undef.txt" >> "$R/symbols.csv"
 
 {
@@ -58,6 +63,7 @@ done < "$S/undef.txt" >> "$R/symbols.csv"
   echo "## M2 — undefined-symbol inventory (libpoc.a)"
   total=$(wc -l < "$S/undef.txt")
   echo "- total undefined: $total"
+  echo "- of which weak (the wall-#2 gthread references): $(awk -F, 'NR>1 && $5=="yes"' "$R/symbols.csv" | wc -l)"
   echo "- by bucket / satisfiability:"
   echo '```'
   awk -F, 'NR>1 {b[$2]++; if ($3=="yes" || $4=="yes") ok[$2]++} END {for (k in b) printf "%-16s %4d total, %4d satisfied by cosmo libs, %4d unresolved\n", k, b[k], ok[k], b[k]-ok[k]}' "$R/symbols.csv"
@@ -86,7 +92,15 @@ done < "$S/undef.txt" >> "$R/symbols.csv"
   echo
   echo "## M4 — out.bc (whole-program LLVM module)"
   ls -la "$BC" | awk '{print "- size: "$5" bytes"}'
-  "$LLVM/llvm-dis" -o "$S/out.ll" "$BC"
+  # Kotlin's LLVM-19 fork writes bitcode that stock llvm-dis rejects
+  # ("Invalid record"); fall back to the fork's own clang in the container.
+  if ! "$LLVM/llvm-dis" -o "$S/out.ll" "$BC" 2>/dev/null; then
+    docker exec "$KNC_CONTAINER" \
+      /root/.konan/dependencies/llvm-19-x86_64-linux-essentials-109/bin/clang-19 \
+      -S -emit-llvm -o /build/pathb/tmp/out.m4.ll -x ir /build/pathb/tmp/out.bc 2>/dev/null
+    cp "$BUILD_DIR/pathb/tmp/out.m4.ll" "$S/out.ll"
+    docker exec "$KNC_CONTAINER" rm -f /build/pathb/tmp/out.m4.ll
+  fi
   grep -m1 'target datalayout' "$S/out.ll" | sed 's/^/- /'
   grep -m1 'target triple' "$S/out.ll" | sed 's/^/- /'
   echo "- thread_local variables by model:"

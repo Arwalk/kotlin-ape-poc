@@ -6,7 +6,11 @@ set -euo pipefail
 source "$(dirname "$0")/env.sh"
 
 DIR="${1:?dir with out.bc}"; shift || true
+BC="$DIR/out.bc"
+[ -f "$BC" ] || BC="$DIR/tmp/out.bc"   # konanc's -Xtemporary-files-dir location
+[ -f "$BC" ] || { echo "FATAL: no out.bc in $DIR or $DIR/tmp (run 10-build-kotlin.sh first)" >&2; exit 1; }
 CDIR="/build/${DIR#"$BUILD_DIR"/}"   # same dir as seen inside the container
+CBC="/build/${BC#"$BUILD_DIR"/}"
 LLVM=/usr/lib/llvm-19/bin
 CC="$COSMO/bin/x86_64-unknown-cosmo-cc"
 CXX="$COSMO/bin/x86_64-unknown-cosmo-c++"
@@ -16,7 +20,7 @@ CXX="$COSMO/bin/x86_64-unknown-cosmo-c++"
 #    textual IR is portable. Runs emulated in the knc container (~2s).
 docker exec "$KNC_CONTAINER" \
   /root/.konan/dependencies/llvm-19-x86_64-linux-essentials-109/bin/clang-19 \
-  -S -emit-llvm -o "$CDIR/out.ll" -x ir "$CDIR/out.bc"
+  -S -emit-llvm -o "$CDIR/out.ll" -x ir "$CBC"
 
 # 1b) IR patch: ThreadRegistry's std::recursive_mutex. GNU libstdc++ constructs
 #     it by storing glibc's __kind=1 at mutex+16; cosmo keeps the type in a
@@ -75,10 +79,12 @@ $CC -c -O2 -o "$DIR/knshim_const.o"  "$WORKSPACE/shim/knshim_const.c" -I"$WORKSP
 $CXX -c -O2 -o "$DIR/knshim_gnucxx.o" "$WORKSPACE/shim/knshim_gnucxx.cc"
 
 
-# 4) Link. gthread code (inlined into the Kotlin bitcode and inside the sysroot
-#    libstdc++.a members) references pthread functions as WEAK undefined; ld.bfd
-#    does not extract archive members for weak refs, silently resolving them to 0.
-#    Force-extract every pthread/sched symbol either object set references weakly.
+# 4) Link. gthread code inlined into the Kotlin bitcode references pthread
+#    functions as WEAK undefined; ld.bfd does not extract archive members for
+#    weak refs, silently resolving them to 0. Force-extract every pthread/sched
+#    symbol the Kotlin object references weakly. (Since knshim_gnucxx.cc
+#    replaced the sysroot's prebuilt libstdc++.a, out_cosmo.o is the only
+#    link input with such weak references.)
 UFLAGS=$("$LLVM/llvm-nm" "$DIR/out_cosmo.o" \
   | awk '$1=="w"{print $2}' | sort -u | grep -E '^(pthread_|sched_|__pthread_)' \
   | sed 's/^/-Wl,-u,/' | tr '\n' ' ')
