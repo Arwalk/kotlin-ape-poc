@@ -688,10 +688,12 @@ scripts/01…90             reproducible pipeline (env → toolchains → build 
 tests/expected-output.txt golden output
 dist/                     kotlin-poc.com/.exe (fat APE), arch variants,
                           debug/bisection binaries, ape-m1 + ape-m1.c,
-                          SHA256SUMS over every shipped file. These are the
-                          exact bytes field-verified on macOS/Windows; later
-                          source-side hardening deliberately does not rebuild
-                          them (a rebuild would need a fresh field test)
+                          SHA256SUMS over every shipped file. The headline
+                          binaries are built from the review-hardened source
+                          and were field re-verified on real macOS arm64 and
+                          Windows x86_64 hardware on 2026-07-30 (see the
+                          journal); dist is only ever refreshed after such a
+                          field pass
 LICENSE                   ISC
 git log                   one commit per gate/fix — the history is part
                           of the documentation

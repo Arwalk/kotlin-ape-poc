@@ -5,3 +5,8 @@
 # Stray debug/trace artifacts
 ktrace.txt
 *.bak
+
+# Field-test candidates awaiting macOS/Windows verification — never ship from
+# here; promotion to dist/ goes through scripts/90-dist.sh after a green field
+# test.
+dist-candidate/

@@ -144,3 +144,25 @@ FINAL verified matrix for the same kotlin-poc bytes: Linux aarch64 native ✅,
 Linux x86_64 ✅, macOS arm64 native ✅, Windows x86_64 ✅. The original question —
 "can Kotlin/Native + cosmopolitan build cross-platform executables?" — is answered
 affirmatively on real hardware across all three major OSes.
+
+### 2026-07-30 — external review incorporated; hardened build FIELD RE-VERIFIED ✅
+Two review passes folded in. Pass 1 (evidence): symbol census corrected to 99 (old
+parser counted llvm-nm's blank line + member header; strict U-only filtering is also
+wrong — it drops the 7 WEAK gthread refs; NF==2 keeps both), M5 added scanning the
+SHIPPED out_cosmo.o (0 %fs / 0 x28 / 0 red-zone on both legs) with reproduced
+baselines (1,231 %fs without emutls — exactly the wall-1 number; 320 x28 uses
+despite -ffixed-x28), reproduce path made composable (10 builds both konanc targets,
+30 finds out.bc in dir or tmp/), SHA256SUMS now covers every dist file, LICENSE (ISC).
+Pass 2 (hardening): all IR patches now counted + post-codegen asserted on the object
+(%fs==0, x28/x18==0); PROT_* pass-through backed by _Static_assert; O_NOCTTY
+translated, dropped flags documented; join() null-id routed to __throw_system_error.
+Best find: an abort tripwire in emutls teardown fired on EVERY normal exit — Kotlin's
+runtime deinit reads a thread_local after the emutls key destructor (destructor order
+within a round is unspecified). Old code silently handed it a fresh zeroed object.
+Fix: grace round — destructor keeps the vector alive one extra round, late readers
+see real values, next round reclaims. Condvar clock question answered from the IR:
+the single timedwait site calls system_clock::now — gcc-8.3 converts all timed waits
+to REALTIME deadlines, matching cosmo's default cond on every OS by construction.
+Rebuilt binary (sha256 beafc736…eb5c1cc) FIELD RE-VERIFIED: macOS arm64 native ✅
+(golden + exit 42), Windows x86_64 ✅ (golden + 10752 = 42<<8). dist/ promoted to
+the hardened bytes; the verified matrix again matches the shipped artifacts exactly.
