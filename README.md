@@ -30,9 +30,11 @@ The binary embeds the Kotlin program, the full Kotlin/Native runtime with its
 — for both architectures. Output is byte-identical to the ordinary glibc build of the
 same program on every platform tested: **Linux (both architectures), macOS on Apple
 Silicon (natively, no Rosetta), and Windows x86_64 — the latter two verified on real
-hardware.** To the best of our knowledge (searched thoroughly in July 2026),
-**this is the first time Kotlin has produced an APE binary** — prior art exists for
-Rust/OCaml/Nim/CPython, none for Kotlin.
+hardware.** **We found no prior instance of Kotlin producing an APE binary** (July 2026
+searches: web and GitHub, the cosmopolitan ecosystem's documented language ports and
+discussions, JetBrains' YouTrack) — prior art exists for Rust/OCaml/Nim/CPython, none
+that we could find for Kotlin. A negative search is not proof, so we claim exactly
+that and no more.
 
 **Verified execution matrix** (same `kotlin-poc.com` bytes everywhere):
 

@@ -21,6 +21,14 @@
 #include <stdint.h>
 #include "glibc_abi.h"
 
+/* PROT_* is the one constant family passed through untranslated. That is
+ * measured, not assumed: cosmo's PROT_* are compile-time literals equal to
+ * glibc's values — unlike its O_, MAP_ and CLOCK_ families, which are
+ * runtime symbols carrying host-OS values. */
+_Static_assert(PROT_NONE == GLIBC_PROT_NONE && PROT_READ == GLIBC_PROT_READ &&
+               PROT_WRITE == GLIBC_PROT_WRITE && PROT_EXEC == GLIBC_PROT_EXEC,
+               "PROT_* must be identical in cosmo and glibc for pass-through");
+
 void *knshim_mmap(void *addr, size_t len, int prot, int gflags, int fd, int64_t off) {
     int cflags = 0;
     if (gflags & GLIBC_MAP_SHARED) cflags |= MAP_SHARED;
@@ -28,8 +36,13 @@ void *knshim_mmap(void *addr, size_t len, int prot, int gflags, int fd, int64_t 
     if (gflags & GLIBC_MAP_FIXED) cflags |= MAP_FIXED;
     if (gflags & GLIBC_MAP_ANONYMOUS) cflags |= MAP_ANONYMOUS;
     if (gflags & GLIBC_MAP_NORESERVE) cflags |= MAP_NORESERVE;
-    /* GLIBC_MAP_STACK and other hints have no portable cosmo equivalent; drop. */
-    return mmap(addr, len, prot, cflags, fd, off); /* PROT_* values are universal */
+    /* Anything else is DELIBERATELY dropped, not forwarded: unmapped glibc
+     * bits (GLIBC_MAP_STACK 0x20000, MAP_POPULATE, ...) are advisory hints on
+     * Linux with no portable cosmo equivalent, and forwarding a glibc bit
+     * pattern into cosmo's runtime-valued flag space is exactly the wall-#5
+     * bug class. Dropping a hint degrades performance at worst; the mapping
+     * semantics (shared/private/fixed/anon/noreserve) are all translated. */
+    return mmap(addr, len, prot, cflags, fd, off);
 }
 
 int knshim_open(const char *path, int gflags, ...) {
@@ -44,9 +57,15 @@ int knshim_open(const char *path, int gflags, ...) {
     if (gflags & GLIBC_O_TRUNC) cflags |= O_TRUNC;
     if (gflags & GLIBC_O_APPEND) cflags |= O_APPEND;
     if (gflags & GLIBC_O_NONBLOCK) cflags |= O_NONBLOCK;
+    if (gflags & GLIBC_O_NOCTTY) cflags |= O_NOCTTY;
     if (gflags & GLIBC_O_DIRECTORY) cflags |= O_DIRECTORY;
     if (gflags & GLIBC_O_NOFOLLOW) cflags |= O_NOFOLLOW;
     if (gflags & GLIBC_O_CLOEXEC) cflags |= O_CLOEXEC;
+    /* Remaining glibc bits (O_ASYNC, O_DIRECT, O_NOATIME, O_PATH, O_TMPFILE,
+     * O_SYNC/O_DSYNC, O_LARGEFILE) are DELIBERATELY dropped: unreferenced by
+     * the measured binary, several have no portable cosmo equivalent, and
+     * forwarding untranslated bits is the wall-#5 bug class. Extend the
+     * translation table above if a future caller needs one of them. */
     if (gflags & GLIBC_O_CREAT) {
         va_list ap;
         va_start(ap, gflags);

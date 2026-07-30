@@ -22,6 +22,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
+#include <errno.h>
 
 namespace std {
 
@@ -50,6 +51,21 @@ public:
 };
 
 // ---- std::condition_variable (GNU layout: a pthread_cond_t buffer, 48B) ----
+//
+// Clock semantics (verified against the Kotlin IR, not assumed): the zeroed
+// buffer is cosmo's default cond, whose timed wait measures CLOCK_REALTIME.
+// wait_for/wait_until are NOT among the 22 out-of-line symbols — they are
+// gcc-8.3 libstdc++ code inlined into the Kotlin bitcode, and that era's
+// condition_variable converts EVERY timed wait to a __clock_t = system_clock
+// (i.e. REALTIME) absolute deadline before calling pthread_cond_timedwait.
+// Evidence: the module's single pthread_cond_timedwait call site
+// (RepeatedTimer<steady_clock>::Run, the GC scheduler's periodic loop) calls
+// _V2::system_clock::now() alongside _V2::steady_clock::now() — the classic
+//   wait_until(lock, system_clock::now() + (deadline - steady_clock::now()))
+// conversion. So a REALTIME-waiting cond is the semantically correct match on
+// every OS, including Windows; --strace showed the expected clean 10-second
+// timedwait loop. Residual wart (inherited from gcc<10 on glibc too, not
+// introduced here): a wall-clock jump stretches or shortens in-flight waits.
 class condition_variable {
 public:
     char _buf[48]; // cosmo pthread_cond_t is 32 bytes — fits
@@ -105,7 +121,12 @@ void thread::_M_start_thread(unique_ptr<_State, default_delete<_State>> state, v
     _M_id._M_thread = (unsigned long)(uintptr_t)tid;
 }
 
+void __throw_system_error(int err); // defined below; fail-loud
+
 void thread::join() {
+    // GNU join() throws system_error(EINVAL) on a joinless (id==0) thread;
+    // pthread_join(0, ...) would be UB. Route through the fail-loud stub.
+    if (_M_id._M_thread == 0) __throw_system_error(EINVAL);
     pthread_join((pthread_t)(uintptr_t)_M_id._M_thread, nullptr);
     _M_id._M_thread = 0;
 }

@@ -32,10 +32,14 @@ path = sys.argv[1]
 src = open(path).read()
 def patch(m):
     body = m.group(0)
-    if 'i64 48' not in body or 'store i32 1' not in body:
-        raise SystemExit('ThreadRegistryC2: expected glibc recursive-mutex init pattern not found')
+    # Counted replacements: a second occurrence of either pattern would mean
+    # the constructor's shape drifted — fail loudly instead of patching both.
+    if body.count(', i64 48') != 1:
+        raise SystemExit(f"ThreadRegistryC2: expected exactly 1 ', i64 48' GEP, found {body.count(', i64 48')}")
     body = body.replace(', i64 48', ', i64 40')
-    body = re.sub(r'store i32 1, ptr (%\d+), align 8', r'store i64 2, ptr \1, align 8', body)
+    body, nstore = re.subn(r'store i32 1, ptr (%\d+), align 8', r'store i64 2, ptr \1, align 8', body)
+    if nstore != 1:
+        raise SystemExit(f'ThreadRegistryC2: expected exactly 1 kind-store, found {nstore}')
     return body
 out, n = re.subn(r'define internal void @_ZN6kotlin2mm14ThreadRegistryC2Ev.*?\n}\n',
                  patch, src, flags=re.S)
@@ -47,8 +51,16 @@ PYEOF
 
 # 1c) Windows x64 has no red zone. Kotlin's IR functions carry their own
 #     attribute groups which override command-line -mno-red-zone during IR
-#     codegen — inject the noredzone attribute into every group.
+#     codegen — inject the noredzone attribute into every group, and verify
+#     the injection covered every group (a silently-unapplied attribute is
+#     exactly the wall-#6 failure mode).
+ngroups=$(grep -c '^attributes #' "$DIR/out.ll")
 sed -i 's/^attributes #\([0-9]*\) = { /attributes #\1 = { noredzone /' "$DIR/out.ll"
+npatched=$(grep -c '^attributes #[0-9]* = { noredzone ' "$DIR/out.ll")
+if [ "$ngroups" -eq 0 ] || [ "$npatched" -ne "$ngroups" ]; then
+  echo "FATAL: noredzone injection covered $npatched of $ngroups attribute groups" >&2
+  exit 1
+fi
 
 # 2) IR -> object with cosmo-safe codegen (native aarch64 clang, cross to x86_64):
 #    - -femulated-tls: cosmo's TLS uses %gs:0x30 (patched GCC); stock clang can't
@@ -61,6 +73,14 @@ sed -i 's/^attributes #\([0-9]*\) = { /attributes #\1 = { noredzone /' "$DIR/out
   -fno-omit-frame-pointer -fno-optimize-sibling-calls -mno-omit-leaf-frame-pointer \
   -fpatchable-function-entry=18,16 \
   -o "$DIR/out_cosmo.o" "$DIR/out.ll"
+
+# 2a) Verify the codegen properties on the object itself (wall-#1 evidence,
+#     same scan as reports/ M5): emulated TLS must leave zero %fs: accesses.
+nfs=$("$LLVM/llvm-objdump" -d "$DIR/out_cosmo.o" | grep -c '%fs:' || true)
+if [ "$nfs" -ne 0 ]; then
+  echo "FATAL: out_cosmo.o still contains $nfs %fs:-relative instructions" >&2
+  exit 1
+fi
 
 # 2b) Scope the libc-translation shims to the KOTLIN object only: rename the
 #     constant-taking symbols inside it (mmap -> knshim_mmap, ...). This must

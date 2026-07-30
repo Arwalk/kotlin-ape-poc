@@ -20,6 +20,7 @@ typedef struct {
 
 typedef struct {
     uintptr_t cap;
+    uintptr_t dying; /* set when the first destructor round has seen this vec */
     void *slot[];
 } emutls_vec;
 
@@ -28,9 +29,23 @@ static pthread_once_t g_once = PTHREAD_ONCE_INIT;
 static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
 static uintptr_t g_nvars;
 
+/* Teardown ordering: pthread key destructor order within a round is
+ * unspecified, and instrumenting this path (an abort tripwire) showed that
+ * Kotlin's runtime deinit DOES read a thread_local after this destructor on
+ * every normal exit. Freeing on the first round would hand those late readers
+ * a fresh zeroed object — silently wrong state. So the first round is a
+ * GRACE round: keep the vector alive (re-register it) so same-round late
+ * readers see their real values; the next destructor round reclaims it.
+ * A reader arriving after the final free (would need 2+ extra rounds) gets
+ * the fresh-zeroed fallback below, re-registered so it is freed in turn. */
 static void emutls_thread_exit(void *p) {
     emutls_vec *v = p;
     if (!v) return;
+    if (!v->dying) {
+        v->dying = 1;
+        pthread_setspecific(g_key, v);
+        return;
+    }
     for (uintptr_t i = 0; i < v->cap; i++) free(v->slot[i]);
     free(v);
 }
@@ -59,6 +74,7 @@ void *__emutls_get_address(emutls_control *c) {
         emutls_vec *nv = malloc(sizeof(emutls_vec) + ncap * sizeof(void *));
         if (!nv) abort();
         nv->cap = ncap;
+        nv->dying = 0; /* (re)accessed → alive; destructor grace restarts */
         uintptr_t old = v ? v->cap : 0;
         if (old) memcpy(nv->slot, v->slot, old * sizeof(void *));
         memset(nv->slot + old, 0, (ncap - old) * sizeof(void *));

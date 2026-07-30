@@ -1,11 +1,16 @@
 #ifndef KNSHIM_GLIBC_ABI_H
 #define KNSHIM_GLIBC_ABI_H
 /*
- * Hand-declared glibc 2.19 x86_64 ABI: the layouts and constant values that
- * Kotlin/Native's objects were compiled against. This file is compiled with
- * COSMO headers only — nothing here may include glibc headers. Offsets are
- * the x86_64 Linux LSB layouts, cross-checked against the konan sysroot
- * (x86_64-unknown-linux-gnu-gcc-8.3.0-glibc-2.19) headers.
+ * Hand-declared glibc ABI: the layouts and constant values that Kotlin/
+ * Native's objects were compiled against — glibc 2.19 for the x86_64 leg,
+ * glibc 2.25 (generic layout) for the aarch64 leg; each arch branch below is
+ * cross-checked against its konan sysroot headers
+ * (x86_64-unknown-linux-gnu-gcc-8.3.0-glibc-2.19 /
+ *  aarch64-unknown-linux-gnu-gcc-8.3.0-glibc-2.25). This file is compiled
+ * with COSMO headers only — nothing here may include glibc headers.
+ * Everything referenced by the shims is above the "reserved" marker further
+ * down; declarations below it are unused ABI research kept for future
+ * translation work.
  */
 
 #include <stdint.h>
@@ -59,8 +64,8 @@ _Static_assert(sizeof(struct glibc_stat) == 128, "glibc stat layout");
 /* ---- pthread type sizes (glibc 2.19 x86_64) ----
  * cosmo sizes measured on this toolchain: mutex 40 (==glibc), cond 32 (<48),
  * rwlock 16 (<56), once 4 (==), key 4 (==), pthread_t 8 (==), attr 64 (>56!).
- * Only the attr family needs indirection. */
-#define GLIBC_SIZEOF_PTHREAD_ATTR_T 56
+ * Only the attr family would need indirection — and M2 measured that the
+ * Kotlin output references no pthread_attr_* symbol at all. */
 
 /* ---- open(2) flags (Linux x86_64 / glibc) ---- */
 #define GLIBC_O_RDONLY    0x0000
@@ -95,6 +100,17 @@ _Static_assert(sizeof(struct glibc_stat) == 128, "glibc stat layout");
 #define GLIBC_CLOCK_PROCESS_CPUTIME_ID 2
 #define GLIBC_CLOCK_THREAD_CPUTIME_ID  3
 #define GLIBC_CLOCK_MONOTONIC_RAW      4
+
+/* ======================================================================
+ * RESERVED — nothing below this marker is referenced by any shim. These are
+ * verified ABI facts kept for future translation work (signal delivery,
+ * pthread_attr_* indirection) that the measured binary turned out not to
+ * need. Delete freely if that work never happens.
+ * ====================================================================== */
+
+/* glibc pthread_attr_t is 56 bytes; cosmo's is 64 — the one caller-buffer
+ * overflow hazard in the pthread family (moot per M2, see above). */
+#define GLIBC_SIZEOF_PTHREAD_ATTR_T 56
 
 /* ---- signal numbers (Linux x86_64) ---- */
 #define GLIBC_SIGHUP    1

@@ -25,11 +25,15 @@ data classes, lambdas with captures, string manipulation, argv handling, and
 `exitProcess()`. The binary contains the full Kotlin/Native runtime, the
 program, cosmopolitan libc for two architectures, and a ~600-line shim layer.
 
-To the best of our knowledge (researched July 2026), this is the **first Kotlin
-program ever delivered as an Actually Portable Executable**. Prior art exists
-for Rust, OCaml, Nim, CPython, PHP and Lua; none for Kotlin, and the technique
-used here — *retargeting the stock compiler's whole-program LLVM module, with
-no compiler patches and no runtime rebuild* — differs from all of them.
+**We found no prior instance of a Kotlin program delivered as an Actually
+Portable Executable.** July 2026 searches — web and GitHub, the cosmopolitan
+ecosystem's documented language ports and discussions (which surfaced the Rust,
+OCaml, Nim, CPython, PHP and Lua prior art in §2.3), and JetBrains' YouTrack
+(which surfaced KT-36871) — turned up nothing for Kotlin. A negative search
+cannot be verified by a reader, so we state it as exactly that rather than as
+a certainty. The technique used here — *retargeting the stock compiler's
+whole-program LLVM module, with no compiler patches and no runtime rebuild* —
+differs from every port we did find.
 
 ---
 
@@ -630,6 +634,21 @@ ordinary x86_64 Linux box the emulation layers simply drop out.
 - Performance was not measured; emulated TLS adds a call per thread-local
   access, and the concurrent GC's behavior on cosmo's WIN32 threading has seen
   one smoke test, not soak testing.
+- Emulated-TLS teardown needs (and has) a grace round: instrumenting the
+  teardown path with an abort tripwire showed that Kotlin's runtime deinit
+  reads a `thread_local` *after* the emutls pthread-key destructor on every
+  normal exit — key-destructor order within a round is unspecified. The
+  destructor therefore keeps the per-thread slot vector alive for one extra
+  destructor round instead of freeing immediately: same-round late readers
+  see their real values (not a fresh zeroed object), and the next round
+  reclaims (`shim/knshim_emutls.c`).
+- Timed condvar waits ride on CLOCK_REALTIME by design, not accident: the
+  gcc-8.3 libstdc++ code inlined in the bitcode converts every timed wait to a
+  system_clock deadline (verified against the IR; see the analysis comment in
+  `shim/knshim_gnucxx.cc`), which is what cosmo's default cond waits on — on
+  every OS. The inherited wart (identical on stock glibc with gcc < 10): a
+  wall-clock jump stretches or shortens in-flight waits, e.g. the GC
+  scheduler's 10-second regular tick.
 - The pipeline pins Kotlin 2.3.21 ↔ cosmo clang 19; a Kotlin/LLVM major bump
   requires re-validating the `.bc → .ll` hop and the IR patch patterns (all
   patches are checked and fail loudly on drift).
@@ -669,7 +688,10 @@ scripts/01…90             reproducible pipeline (env → toolchains → build 
 tests/expected-output.txt golden output
 dist/                     kotlin-poc.com/.exe (fat APE), arch variants,
                           debug/bisection binaries, ape-m1 + ape-m1.c,
-                          SHA256SUMS over every shipped file
+                          SHA256SUMS over every shipped file. These are the
+                          exact bytes field-verified on macOS/Windows; later
+                          source-side hardening deliberately does not rebuild
+                          them (a rebuild would need a fresh field test)
 LICENSE                   ISC
 git log                   one commit per gate/fix — the history is part
                           of the documentation
